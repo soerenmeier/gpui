@@ -1,8 +1,9 @@
 use std::{path::PathBuf, rc::Rc};
 
 use gpui::{
-    AnyWindowHandle, ClipboardImagePreferences, ClipboardItem, CursorStyle, GraphicalEnvironment,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformWindow, WindowParams, WindowingModes,
+    AnyWindowHandle, ClipboardImagePreferences, ClipboardItem, CursorStyle, GestureTuning,
+    GraphicalEnvironment, PlatformDisplay, PlatformKeyboardLayout, PlatformWindow, WindowParams,
+    WindowingModes,
 };
 
 #[cfg(feature = "wayland")]
@@ -98,6 +99,17 @@ macro_rules! dispatch {
 impl DisplayConnection {
     pub(crate) fn is_headless(&self) -> bool {
         matches!(self, DisplayConnection::Headless(_))
+    }
+
+    pub(crate) fn gesture_tuning(&self) -> GestureTuning {
+        match self {
+            DisplayConnection::Headless(_) => GestureTuning::default(),
+            #[cfg(feature = "wayland")]
+            DisplayConnection::Wayland(connection) => connection.gesture_tuning(),
+            // X11 delivers no touch events to GPUI
+            #[cfg(feature = "x11")]
+            DisplayConnection::X11(_) => GestureTuning::default(),
+        }
     }
 
     pub(crate) fn compositor_name(&self) -> &'static str {

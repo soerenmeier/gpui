@@ -104,13 +104,12 @@ use crate::linux::{
 };
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, CursorStyle, DevicePixels, ExternalDragPayload,
-    FileDragPaths, FileDropEvent, ForegroundExecutor, GraphicalEnvironment, KeyDownEvent,
-    KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow, Point, ScrollDelta,
-    ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId, TouchPhase,
-    WindowButtonLayout, WindowKind,
-    WindowParams, point, px, size,
+    FileDragPaths, FileDropEvent, ForegroundExecutor, GestureTuning, GraphicalEnvironment,
+    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersChangedEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, Pixels,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformKeyboardLayout, PlatformWindow,
+    Point, ScrollDelta, ScrollEvent, ScrollSource, SharedString, Size, TouchEvent, TouchId,
+    TouchPhase, WindowButtonLayout, WindowKind, WindowParams, point, px, size,
 };
 use gpui_renderer_wgpu::{CompositorGpuHint, GpuContext};
 use wayland_protocols::wp::linux_dmabuf::zv1::client::{
@@ -331,6 +330,7 @@ struct InProgressOutput {
     size: Option<Size<DevicePixels>>,
     subpixel: Option<wl_output::Subpixel>,
     refresh_interval: Option<Duration>,
+    physical_size: Option<Size<i32>>,
 }
 
 impl InProgressOutput {
@@ -343,6 +343,7 @@ impl InProgressOutput {
                 bounds: Bounds::new(position, size),
                 subpixel: self.subpixel,
                 refresh_interval: self.refresh_interval,
+                physical_size: self.physical_size,
             })
         } else {
             None
@@ -357,6 +358,8 @@ pub(crate) struct Output {
     pub(super) bounds: Bounds<DevicePixels>,
     pub(super) subpixel: Option<wl_output::Subpixel>,
     pub(super) refresh_interval: Option<Duration>,
+    /// in millimeters, unknown for outputs such as projectors
+    pub(super) physical_size: Option<Size<i32>>,
 }
 
 pub(crate) struct WaylandClientState {
@@ -889,6 +892,10 @@ impl WaylandClientState {
 /// A connection to the Wayland compositor.
 ///
 /// Not `Clone`: dropping it tears down the connection and its event-loop sources.
+/// How far a finger may move and still tap, see
+/// [`WaylandConnection::gesture_tuning`].
+const TAP_SLOP_MM: f32 = 2.;
+
 pub(crate) struct WaylandConnection(Rc<RefCell<WaylandClientState>>);
 
 impl Drop for WaylandConnection {
@@ -1554,6 +1561,29 @@ impl WaylandConnection {
         "Wayland"
     }
 
+    /// The portable gesture tuning in logical pixels is made for phones; on a
+    /// dense touch screen its tap slop is under a millimeter and a finger
+    /// that rolls slightly pans instead of tapping. Outputs which report
+    /// their physical size get a slop of [`TAP_SLOP_MM`], never less than
+    /// the default.
+    pub(crate) fn gesture_tuning(&self) -> GestureTuning {
+        let default = GestureTuning::default();
+        let state = self.0.borrow();
+        let densest = state
+            .outputs
+            .values()
+            .filter_map(|output| {
+                let physical = output.physical_size?;
+                let logical_width = output.bounds.size.width.0 as f32 / output.scale.max(1) as f32;
+                Some(logical_width / physical.width as f32)
+            })
+            .fold(0., f32::max);
+        GestureTuning {
+            touch_slop: default.touch_slop.max(px(TAP_SLOP_MM * densest)),
+            ..default
+        }
+    }
+
     pub(crate) fn window_identifier(
         &self,
     ) -> impl Future<Output = Option<WindowIdentifier>> + Send + 'static {
@@ -1806,8 +1836,17 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             wl_output::Event::Scale { factor } => {
                 in_progress_output.scale = Some(factor);
             }
-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
+            wl_output::Event::Geometry {
+                x,
+                y,
+                physical_width,
+                physical_height,
+                subpixel,
+                ..
+            } => {
                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
+                in_progress_output.physical_size = (physical_width > 0 && physical_height > 0)
+                    .then(|| size(physical_width, physical_height));
                 if let WEnum::Value(subpixel) = subpixel {
                     in_progress_output.subpixel = Some(subpixel);
                 }

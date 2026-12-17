@@ -30,9 +30,10 @@ use crate::linux::{
 };
 use gpui::{
     ActivityGuard, AnyWindowHandle, ClipboardImagePreferences, ClipboardItem, CursorStyle,
-    ForegroundExecutor, GraphicalEnvironment, PathPromptOptions, Platform, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformTextSystem, PlatformWindow, PowerMode, Result, RunnableVariant,
-    Task, WindowAppearance, WindowButtonLayout, WindowParams, WindowingModes, WindowingRequest,
+    ForegroundExecutor, GestureTuning, GraphicalEnvironment, PathPromptOptions, Platform,
+    PlatformDisplay, PlatformGestures, PlatformKeyboardLayout, PlatformTextSystem, PlatformWindow,
+    PowerMode, Result, RunnableVariant, Task, WindowAppearance, WindowButtonLayout, WindowParams,
+    WindowingModes, WindowingRequest,
 };
 #[cfg(any(feature = "wayland", feature = "x11"))]
 use gpui::{BackgroundExecutor, Pixels, Point, px};
@@ -566,6 +567,12 @@ impl Platform for LinuxPlatform {
             },
             target: gpui::PlatformTarget::Native,
         }
+    }
+
+    fn gestures(&self) -> Option<Rc<dyn PlatformGestures>> {
+        Some(Rc::new(LinuxGestures(
+            self.connection.borrow().gesture_tuning(),
+        )))
     }
 
     fn foreground_executor(&self) -> ForegroundExecutor {
@@ -2162,5 +2169,14 @@ mod display_mode_tests {
             format!("{error:#}").contains(expected),
             "expected an error containing {expected:?}, got: {error:#}"
         );
+    }
+}
+
+/// The gesture tuning of the display server, read when a window opens.
+struct LinuxGestures(GestureTuning);
+
+impl PlatformGestures for LinuxGestures {
+    fn tuning(&self) -> GestureTuning {
+        self.0
     }
 }
