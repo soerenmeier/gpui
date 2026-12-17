@@ -868,6 +868,15 @@ impl TouchGestureRecognizer {
         recognized
     }
 
+    /// Where the touch is while it can still resolve into a tap, so the
+    /// element it would tap can show as pressed.
+    pub(crate) fn pending_tap_position(&self) -> Option<Point<Pixels>> {
+        let TouchGestureState::Pending { touch, .. } = &self.state else {
+            return None;
+        };
+        Some(touch.last_position)
+    }
+
     pub(crate) fn pending_long_press(&self) -> Option<(TouchId, Duration)> {
         let TouchGestureState::Pending {
             touch,

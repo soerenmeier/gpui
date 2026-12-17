@@ -3037,6 +3037,25 @@ impl Interactivity {
                     .as_ref()
                     .and_then(|group_active| GroupHitboxes::get(&group_active.group, cx));
                 let hitbox = hitbox.clone();
+                {
+                    // a touch which may become a tap presses it, the tap
+                    // itself dispatches the mouse press only on release
+                    let active_state = active_state.clone();
+                    let hitbox_id = hitbox.id;
+                    window.on_touch_press_changed(move |window| {
+                        let pressed = ElementClickedState {
+                            group: active_group_hitbox.is_some_and(|group_hitbox_id| {
+                                window.is_touch_pressed(group_hitbox_id)
+                            }),
+                            element: window.is_touch_pressed(hitbox_id),
+                        };
+                        let mut state = active_state.borrow_mut();
+                        if *state != pressed {
+                            *state = pressed;
+                            window.refresh();
+                        }
+                    });
+                }
                 window.on_mouse_event(move |_: &MouseDownEvent, phase, window, _cx| {
                     if phase == DispatchPhase::Bubble && !window.default_prevented() {
                         let group_hovered = active_group_hitbox
@@ -6177,6 +6196,69 @@ mod tests {
         assert_eq!(element_width.get(), px(20.), "active style while pressed");
         release(cx, point(px(5.), px(5.)));
         assert_eq!(element_width.get(), px(10.));
+    }
+
+    #[crate::test]
+    fn active_style_applies_while_a_touch_may_become_a_tap(cx: &mut TestAppContext) {
+        struct View {
+            width: Rc<Cell<Pixels>>,
+        }
+
+        impl Render for View {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let width = self.width.clone();
+                div().size_full().child(
+                    div()
+                        .id("active-target")
+                        .size(px(50.))
+                        .on_click(|_, _, _| {})
+                        .active(|style| style.w(px(60.)))
+                        .child(canvas(
+                            move |bounds, _, _| width.set(bounds.size.width),
+                            |_, _, _, _| {},
+                        )),
+                )
+            }
+        }
+
+        let width = Rc::new(Cell::new(px(0.)));
+        let window = AnyWindowHandle::from(cx.add_window({
+            let width = width.clone();
+            move |_, _| View { width }
+        }));
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        let touch = |cx: &mut TestAppContext, id: u64, phase: TouchPhase, position| {
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_event(
+                    TouchEvent {
+                        id: TouchId(id),
+                        phase,
+                        position,
+                        force: None,
+                        predicted_position: None,
+                        timestamp: None,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        };
+
+        touch(cx, 1, TouchPhase::Started, point(px(20.), px(20.)));
+        assert_eq!(width.get(), px(60.), "pressed while the touch may tap");
+        touch(cx, 1, TouchPhase::Ended, point(px(20.), px(20.)));
+        assert_eq!(width.get(), px(50.), "released after the tap");
+
+        touch(cx, 2, TouchPhase::Started, point(px(20.), px(20.)));
+        assert_eq!(width.get(), px(60.));
+        touch(cx, 2, TouchPhase::Moved, point(px(20.), px(200.)));
+        assert_eq!(width.get(), px(50.), "a pan presses nothing");
+        touch(cx, 2, TouchPhase::Ended, point(px(20.), px(200.)));
+        assert_eq!(width.get(), px(50.));
     }
 
     struct ContentSizedGrid;

@@ -1350,6 +1350,10 @@ pub struct Window {
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    /// Where a touch that can still become a tap is, and what it is over:
+    /// those elements show their active style, as a mouse press would.
+    touch_press_position: Option<Point<Pixels>>,
+    touch_press_hit_test: Option<HitTest>,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2559,6 +2563,8 @@ impl Window {
             #[cfg(feature = "profiler")]
             window_profiler: profiler::WindowProfiler::with_clock(handle.window_id(), clock)?,
             last_input_modality: InputModality::Mouse,
+            touch_press_position: None,
+            touch_press_hit_test: None,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -6617,6 +6623,48 @@ impl Window {
         if self.touch_gestures.has_momentum() {
             self.schedule_touch_momentum_tick();
         }
+        self.update_touch_press(cx);
+    }
+
+    /// A tap only dispatches its mouse press once the touch ends, so the
+    /// elements under a touch that may still become one are pressed from
+    /// here: their listeners set their active state like a mouse press.
+    fn update_touch_press(&mut self, cx: &mut App) {
+        let position = self.touch_gestures.pending_tap_position();
+        if position == self.touch_press_position {
+            return;
+        }
+        self.touch_press_position = position;
+        self.touch_press_hit_test = position.map(|position| self.rendered_frame.hit_test(position));
+        cx.propagate();
+        self.dispatch_mouse_event(&TouchPressChanged, cx);
+    }
+
+    /// Registers a listener for changes of the touch press, see
+    /// [`Self::is_touch_pressed`]. Only during paint, like mouse listeners.
+    pub(crate) fn on_touch_press_changed(
+        &mut self,
+        mut listener: impl FnMut(&mut Window) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        self.next_frame.mouse_listeners.push(Some(Box::new(
+            move |event: &dyn Any, phase: DispatchPhase, window: &mut Window, _: &mut App| {
+                if phase == DispatchPhase::Bubble && event.is::<TouchPressChanged>() {
+                    listener(window)
+                }
+            },
+        )));
+    }
+
+    /// Whether a touch that can still become a tap is on the hitbox.
+    pub(crate) fn is_touch_pressed(&self, hitbox: HitboxId) -> bool {
+        self.touch_press_hit_test.as_ref().is_some_and(|hit_test| {
+            hit_test
+                .ids
+                .iter()
+                .take(hit_test.hover_hitbox_count)
+                .any(|id| *id == hitbox)
+        })
     }
 
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
@@ -6684,6 +6732,8 @@ impl Window {
                 if let Some(gesture) = window.touch_gestures.offer_long_press(touch_id) {
                     window.dispatch_recognized_touch_gesture(gesture, cx);
                 }
+                // a claimed long press is no tap anymore
+                window.update_touch_press(cx);
             })
             .with_context(|| {
                 format!(
@@ -12236,3 +12286,7 @@ mod inspector_tests {
         .expect("closed inspector has no bookkeeping and no style overrides");
     }
 }
+
+/// Dispatched to the mouse listeners when a touch that may become a tap
+/// starts, moves onto other elements or stops being one.
+struct TouchPressChanged;
