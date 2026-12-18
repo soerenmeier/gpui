@@ -1086,7 +1086,7 @@ impl WaylandWindowStatePtr {
         self.schedule_frame();
     }
 
-    fn update_ime_enabled(&self) {
+    pub(super) fn update_ime_enabled(&self) {
         let mut state = self.state.borrow_mut();
         if !state.active {
             return;

@@ -2514,8 +2514,15 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
         let mut state = client.borrow_mut();
         match event {
             zwp_text_input_v3::Event::Enter { .. } => {
+                // Only a focused text field enables it (see
+                // update_ime_enabled): on a touch device an enabled text
+                // input shows the on-screen keyboard.
+                state.ime_enabled = None;
+                let window = state.keyboard_focused_window.clone();
                 drop(state);
-                this.enable_ime();
+                if let Some(window) = window {
+                    window.update_ime_enabled();
+                }
             }
             zwp_text_input_v3::Event::Leave { .. } => {
                 drop(state);
