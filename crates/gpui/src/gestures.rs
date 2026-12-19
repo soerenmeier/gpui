@@ -576,7 +576,7 @@ impl TouchGestureRecognizer {
     /// out why a tap didn't trigger: a tap ends `pending`, a scroll
     /// `panning`, a touch that stopped a fling `caught` (never a tap), and
     /// a touch that went down while another one was still tracked is
-    /// `ignored`.
+    /// `ignored`. Taps are logged without their position.
     fn log_touch(
         &self,
         event: &TouchEvent,
@@ -624,16 +624,22 @@ impl TouchGestureRecognizer {
                     (_, "touch_drag") => "drag",
                     _ => before,
                 };
+                let moved = (pos - start).magnitude();
+                let slop = f32::from(self.tuning.touch_slop);
+                let ms = now.duration_since(started).as_millis();
+                // a tap's position stays out of the log: the taps on a PIN
+                // pad or a keyboard would spell out what was typed
+                if outcome == "tap" {
+                    eprintln!("touch {id:?} tap: moved {moved:.1} px (slop {slop:.1}), {ms} ms");
+                    return;
+                }
                 eprintln!(
-                    "touch {:?} {outcome}: ({:.0}, {:.0}) to ({:.0}, {:.0}), moved {:.1} px (slop {:.1}), {} ms",
+                    "touch {:?} {outcome}: ({:.0}, {:.0}) to ({:.0}, {:.0}), moved {moved:.1} px (slop {slop:.1}), {ms} ms",
                     id,
                     f32::from(start.x),
                     f32::from(start.y),
                     f32::from(pos.x),
                     f32::from(pos.y),
-                    (pos - start).magnitude(),
-                    f32::from(self.tuning.touch_slop),
-                    now.duration_since(started).as_millis(),
                 );
             }
             TouchPhase::Moved => {}
