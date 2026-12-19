@@ -1350,6 +1350,9 @@ pub struct Window {
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    /// Set by a scroll container that can scroll the way of the scroll
+    /// event being dispatched: a touch pan that nothing takes stays a tap.
+    pub(crate) touch_scroll_taken: bool,
     /// Where a touch that can still become a tap is, and what it is over:
     /// those elements show their active style, as a mouse press would.
     touch_press_position: Option<Point<Pixels>>,
@@ -2565,6 +2568,7 @@ impl Window {
             last_input_modality: InputModality::Mouse,
             touch_press_position: None,
             touch_press_hit_test: None,
+            touch_scroll_taken: false,
             touch_gestures: TouchGestureRecognizer::new(
                 cx.platform
                     .gestures()
@@ -6671,8 +6675,15 @@ impl Window {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
                 self.mouse_position = scroll_wheel.position;
+                let started = scroll_wheel.touch_phase == crate::TouchPhase::Started;
+                self.touch_scroll_taken = false;
                 cx.propagate();
                 self.dispatch_mouse_event(&scroll_wheel, cx);
+                // nothing under the finger scrolls that way: no pan, the
+                // touch can still be a tap
+                if started && !self.touch_scroll_taken {
+                    self.touch_gestures.reject_pan();
+                }
             }
             RecognizedTouchGesture::Tap { down, up } => {
                 self.mouse_position = up.position;

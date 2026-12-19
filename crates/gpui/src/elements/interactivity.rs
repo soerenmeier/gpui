@@ -3186,6 +3186,12 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
+                    // a container that can scroll this way takes a touch pan
+                    if (!delta_y.is_zero() && scroll_max.y > PrecisePixels::ZERO)
+                        || (!delta_x.is_zero() && scroll_max.x > PrecisePixels::ZERO)
+                    {
+                        window.touch_scroll_taken = true;
+                    }
                     // A stationary axis may have a programmatic offset for the next layout.
                     if !delta_y.is_zero() {
                         scroll_offset.y = (scroll_offset.y + PrecisePixels::from(delta_y))
@@ -5277,9 +5283,11 @@ mod tests {
                 (
                     TouchId(1),
                     [
+                        // a swipe: further than a touch whose pan nothing
+                        // takes may move and still be a tap
                         (TouchPhase::Started, 100.),
-                        (TouchPhase::Moved, 75.),
-                        (TouchPhase::Ended, 75.),
+                        (TouchPhase::Moved, 40.),
+                        (TouchPhase::Ended, 40.),
                     ],
                 ),
                 (

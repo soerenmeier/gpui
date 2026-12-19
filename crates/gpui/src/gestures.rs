@@ -443,7 +443,14 @@ pub(crate) struct TouchGestureRecognizer {
     state: TouchGestureState,
     momentum: Option<Momentum>,
     last_tap: Option<CompletedTap>,
+    /// The touch whose pan nothing under it took (see [`Self::reject_pan`]):
+    /// it stays a possible tap and never pans or flings.
+    pan_rejected: Option<TouchId>,
 }
+
+/// How far a touch whose pan nothing took may move and still be a tap, in
+/// touch slops: a finger rolling on a button or a bar, not a swipe.
+const REJECTED_PAN_TAP_SLOPS: f64 = 4.;
 
 /// A semantic event recognized from raw touches, ready to dispatch through
 /// the window's existing input paths.
@@ -536,6 +543,7 @@ impl TouchGestureRecognizer {
             state: TouchGestureState::Idle,
             momentum: None,
             last_tap: None,
+            pan_rejected: None,
         }
     }
 
@@ -615,8 +623,14 @@ impl TouchGestureRecognizer {
                     );
                     return;
                 };
+                let rejected = self.pan_rejected == Some(id);
+                let too_far = (pos - start).magnitude()
+                    > f64::from(self.tuning.touch_slop) * REJECTED_PAN_TAP_SLOPS;
                 let outcome = match (event.phase, before) {
                     (TouchPhase::Cancelled, _) => "cancelled",
+                    (_, "pending") if rejected && too_far => {
+                        "no tap (moved too far, nothing scrolls there)"
+                    }
                     (_, "pending") => "tap",
                     (_, "panning") => "scroll",
                     (_, "caught") => "stopped fling",
@@ -630,7 +644,14 @@ impl TouchGestureRecognizer {
                 // a tap's position stays out of the log: the taps on a PIN
                 // pad or a keyboard would spell out what was typed
                 if outcome == "tap" {
-                    eprintln!("touch {id:?} tap: moved {moved:.1} px (slop {slop:.1}), {ms} ms");
+                    let note = if rejected {
+                        ", nothing scrolls there"
+                    } else {
+                        ""
+                    };
+                    eprintln!(
+                        "touch {id:?} tap: moved {moved:.1} px (slop {slop:.1}), {ms} ms{note}"
+                    );
                     return;
                 }
                 eprintln!(
@@ -659,6 +680,9 @@ impl TouchGestureRecognizer {
         let mut recognized = SmallVec::new();
         match event.phase {
             TouchPhase::Started => {
+                if matches!(self.state, TouchGestureState::Idle) {
+                    self.pan_rejected = None;
+                }
                 let caught_fling = if let Some(momentum) = self.momentum.take() {
                     recognized.push(RecognizedTouchGesture::Scroll(scroll_event(
                         momentum.position,
@@ -715,7 +739,9 @@ impl TouchGestureRecognizer {
                     touch.velocity_tracker.push(sampled_at, event.position);
                     touch.last_position = event.position;
                     let accumulated = event.position - touch.start_position;
-                    if accumulated.magnitude() > f64::from(self.tuning.touch_slop) {
+                    if accumulated.magnitude() > f64::from(self.tuning.touch_slop)
+                        && self.pan_rejected != Some(touch.id)
+                    {
                         // Carry the full movement so far into the first scroll
                         // step: the content catches up to the finger instead
                         // of losing the slop distance.
@@ -815,6 +841,11 @@ impl TouchGestureRecognizer {
                 | TouchGestureState::TouchDragging(_)) => self.state = other,
             },
             TouchPhase::Ended => match mem::replace(&mut self.state, TouchGestureState::Idle) {
+                TouchGestureState::Pending { touch, .. }
+                    if touch.id == event.id
+                        && self.pan_rejected == Some(touch.id)
+                        && (event.position - touch.start_position).magnitude()
+                            > f64::from(self.tuning.touch_slop) * REJECTED_PAN_TAP_SLOPS => {}
                 TouchGestureState::Pending { touch, .. } if touch.id == event.id => {
                     let tap_count = match &self.last_tap {
                         Some(tap)
@@ -1017,6 +1048,27 @@ impl TouchGestureRecognizer {
             start_position: touch.start_position,
             position: touch.last_position,
         }))
+    }
+
+    /// The pan that just started went to nothing that scrolls (a bar, a
+    /// button): the touch goes back to a possible tap, and it neither pans
+    /// on nor leaves a fling that would swallow the next tap. A finger
+    /// that rolls a little on a button is still a tap then.
+    pub(crate) fn reject_pan(&mut self) {
+        let state = mem::replace(&mut self.state, TouchGestureState::Idle);
+        self.state = match state {
+            TouchGestureState::Panning { touch, .. } => {
+                self.pan_rejected = Some(touch.id);
+                TouchGestureState::Pending {
+                    touch,
+                    deadline: Instant::now(),
+                    // no long press or drag offered anymore
+                    long_press_offered: true,
+                    touch_drag_offered: true,
+                }
+            }
+            other => other,
+        };
     }
 
     pub(crate) fn resolve_long_press(&mut self, claimed: bool) {
@@ -2448,6 +2500,50 @@ mod tests {
 
         assert!(recognizer.offer_long_press(completed_touch).is_none());
         assert!(recognizer.offer_long_press(replacement_touch).is_some());
+    }
+
+    #[test]
+    fn rejected_pan_is_still_a_tap_and_leaves_no_fling() {
+        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+        let finger = TouchId(1);
+        recognizer.handle_event(&touch_event(finger, TouchPhase::Started, 100., 100.));
+        // past the slop (8): a pan starts, but nothing under it scrolls
+        let moved = recognizer.handle_event(&touch_event(finger, TouchPhase::Moved, 100., 120.));
+        assert!(matches!(
+            moved.as_slice(),
+            [RecognizedTouchGesture::Scroll(_)]
+        ));
+        recognizer.reject_pan();
+        // moving on doesn't pan again
+        let moved = recognizer.handle_event(&touch_event(finger, TouchPhase::Moved, 100., 125.));
+        assert!(moved.is_empty());
+        let ended = recognizer.handle_event(&touch_event(finger, TouchPhase::Ended, 100., 125.));
+        assert!(matches!(
+            ended.as_slice(),
+            [RecognizedTouchGesture::Tap { .. }]
+        ));
+
+        // the next touch is an ordinary tap, no fling swallows it
+        let next = TouchId(2);
+        recognizer.handle_event(&touch_event(next, TouchPhase::Started, 200., 200.));
+        let ended = recognizer.handle_event(&touch_event(next, TouchPhase::Ended, 200., 200.));
+        assert!(matches!(
+            ended.as_slice(),
+            [RecognizedTouchGesture::Tap { .. }]
+        ));
+    }
+
+    #[test]
+    fn rejected_pan_moved_far_is_no_tap() {
+        let mut recognizer = TouchGestureRecognizer::new(GestureTuning::default());
+        let finger = TouchId(1);
+        recognizer.handle_event(&touch_event(finger, TouchPhase::Started, 100., 100.));
+        recognizer.handle_event(&touch_event(finger, TouchPhase::Moved, 100., 120.));
+        recognizer.reject_pan();
+        // a swipe: further than four slops (32)
+        recognizer.handle_event(&touch_event(finger, TouchPhase::Moved, 100., 160.));
+        let ended = recognizer.handle_event(&touch_event(finger, TouchPhase::Ended, 100., 160.));
+        assert!(ended.is_empty());
     }
 
     fn touch_event(id: TouchId, phase: TouchPhase, x: f32, y: f32) -> TouchEvent {
