@@ -624,8 +624,7 @@ impl TouchGestureRecognizer {
                     return;
                 };
                 let rejected = self.pan_rejected == Some(id);
-                let too_far = (pos - start).magnitude()
-                    > f64::from(self.tuning.touch_slop) * REJECTED_PAN_TAP_SLOPS;
+                let too_far = self.rolled_too_far(start, pos);
                 let outcome = match (event.phase, before) {
                     (TouchPhase::Cancelled, _) => "cancelled",
                     (_, "pending") if rejected && too_far => {
@@ -844,13 +843,20 @@ impl TouchGestureRecognizer {
                 TouchGestureState::Pending { touch, .. }
                     if touch.id == event.id
                         && self.pan_rejected == Some(touch.id)
-                        && (event.position - touch.start_position).magnitude()
-                            > f64::from(self.tuning.touch_slop) * REJECTED_PAN_TAP_SLOPS => {}
+                        && self.rolled_too_far(touch.start_position, event.position) => {}
                 TouchGestureState::Pending { touch, .. } if touch.id == event.id => {
+                    // a touch that rolled further than the slop (its pan was
+                    // rejected) taps where it went down: rolling off a key
+                    // must not type the next one
+                    let position = if self.pan_rejected == Some(touch.id) {
+                        touch.start_position
+                    } else {
+                        event.position
+                    };
                     let tap_count = match &self.last_tap {
                         Some(tap)
                             if now.duration_since(tap.time) <= self.tuning.multi_tap_interval
-                                && (event.position - tap.position).magnitude()
+                                && (position - tap.position).magnitude()
                                     <= f64::from(self.tuning.multi_tap_slop) =>
                         {
                             tap.count + 1
@@ -858,21 +864,21 @@ impl TouchGestureRecognizer {
                         _ => 1,
                     };
                     self.last_tap = Some(CompletedTap {
-                        position: event.position,
+                        position,
                         time: now,
                         count: tap_count,
                     });
                     recognized.push(RecognizedTouchGesture::Tap {
                         down: MouseDownEvent {
                             button: MouseButton::Left,
-                            position: event.position,
+                            position,
                             modifiers: Modifiers::default(),
                             click_count: tap_count,
                             first_mouse: false,
                         },
                         up: MouseUpEvent {
                             button: MouseButton::Left,
-                            position: event.position,
+                            position,
                             modifiers: Modifiers::default(),
                             click_count: tap_count,
                         },
@@ -1048,6 +1054,11 @@ impl TouchGestureRecognizer {
             start_position: touch.start_position,
             position: touch.last_position,
         }))
+    }
+
+    /// A touch whose pan nothing took moved this far: a swipe, no tap.
+    fn rolled_too_far(&self, start: Point<Pixels>, end: Point<Pixels>) -> bool {
+        (end - start).magnitude() > f64::from(self.tuning.touch_slop) * REJECTED_PAN_TAP_SLOPS
     }
 
     /// The pan that just started went to nothing that scrolls (a bar, a

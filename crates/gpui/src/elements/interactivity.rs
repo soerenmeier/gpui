@@ -3186,12 +3186,6 @@ impl Interactivity {
                             delta_x = Pixels::ZERO;
                         }
                     }
-                    // a container that can scroll this way takes a touch pan
-                    if (!delta_y.is_zero() && scroll_max.y > PrecisePixels::ZERO)
-                        || (!delta_x.is_zero() && scroll_max.x > PrecisePixels::ZERO)
-                    {
-                        window.touch_scroll_taken = true;
-                    }
                     // A stationary axis may have a programmatic offset for the next layout.
                     if !delta_y.is_zero() {
                         scroll_offset.y = (scroll_offset.y + PrecisePixels::from(delta_y))
@@ -3202,6 +3196,9 @@ impl Interactivity {
                             .clamp(-scroll_max.x, PrecisePixels::ZERO);
                     }
                     if *scroll_offset != old_scroll_offset {
+                        // it scrolled: it takes a touch pan (one at its end
+                        // that can't move that way doesn't)
+                        window.touch_scroll_taken = true;
                         cx.notify(current_view);
                     }
                 }

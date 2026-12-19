@@ -1667,10 +1667,9 @@ impl Element for List {
         let mut accumulated_scroll_delta = ScrollDelta::default();
         window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase == DispatchPhase::Bubble && hitbox_id.should_handle_scroll(window) {
-                // a list takes a touch pan
-                window.touch_scroll_taken = true;
                 accumulated_scroll_delta = accumulated_scroll_delta.coalesce(event.delta);
                 let pixel_delta = accumulated_scroll_delta.pixel_delta(px(20.));
+                let before = list_state.logical_scroll_top();
                 list_state.0.borrow_mut().scroll(
                     &scroll_top,
                     height,
@@ -1678,7 +1677,11 @@ impl Element for List {
                     current_view,
                     window,
                     cx,
-                )
+                );
+                // it scrolled: it takes a touch pan
+                if list_state.logical_scroll_top() != before {
+                    window.touch_scroll_taken = true;
+                }
             }
         });
 
