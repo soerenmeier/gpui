@@ -125,6 +125,12 @@ pub struct GestureTuning {
     pub min_fling_velocity: f32,
 }
 
+/// GPUI_TOUCH_LOG=1 logs every touch with what it became.
+fn touch_log_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("GPUI_TOUCH_LOG").is_ok_and(|v| v == "1" || v == "true"))
+}
+
 impl Default for GestureTuning {
     fn default() -> Self {
         Self {
@@ -481,6 +487,8 @@ enum TouchGestureState {
 
 struct ActiveTouch {
     id: TouchId,
+    /// When it went down, for the touch log.
+    started: Instant,
     start_position: Point<Pixels>,
     /// The latest raw position reported for this touch.
     last_position: Point<Pixels>,
@@ -543,6 +551,100 @@ impl TouchGestureRecognizer {
         event: &TouchEvent,
         now: Instant,
     ) -> SmallVec<[RecognizedTouchGesture; 2]> {
+        let before = touch_log_enabled().then(|| self.log_state());
+        let recognized = self.handle_event_inner(event, now);
+        if let Some(before) = before {
+            self.log_touch(event, now, before);
+        }
+        recognized
+    }
+
+    /// The state for the touch log: its name and the touch it follows.
+    fn log_state(&self) -> (&'static str, Option<(TouchId, Instant, Point<Pixels>)>) {
+        let touch = |t: &ActiveTouch| Some((t.id, t.started, t.start_position));
+        match &self.state {
+            TouchGestureState::Idle => ("idle", None),
+            TouchGestureState::Pending { touch: t, .. } => ("pending", touch(t)),
+            TouchGestureState::Panning { touch: t, .. } => ("panning", touch(t)),
+            TouchGestureState::Caught(t) => ("caught", touch(t)),
+            TouchGestureState::LongPressing(t) => ("long_press", touch(t)),
+            TouchGestureState::TouchDragging(t) => ("touch_drag", touch(t)),
+        }
+    }
+
+    /// One line per touch with what it became (GPUI_TOUCH_LOG=1), to find
+    /// out why a tap didn't trigger: a tap ends `pending`, a scroll
+    /// `panning`, a touch that stopped a fling `caught` (never a tap), and
+    /// a touch that went down while another one was still tracked is
+    /// `ignored`.
+    fn log_touch(
+        &self,
+        event: &TouchEvent,
+        now: Instant,
+        (before, tracked): (&'static str, Option<(TouchId, Instant, Point<Pixels>)>),
+    ) {
+        let pos = event.position;
+        match event.phase {
+            TouchPhase::Started => {
+                let (after, _) = self.log_state();
+                if before != "idle" {
+                    eprintln!(
+                        "touch {:?} down at ({:.0}, {:.0}) ignored: {before} touch {:?} still tracked",
+                        event.id,
+                        f32::from(pos.x),
+                        f32::from(pos.y),
+                        tracked.map(|t| t.0),
+                    );
+                } else if after == "caught" {
+                    eprintln!(
+                        "touch {:?} down at ({:.0}, {:.0}) stops a fling (no tap)",
+                        event.id,
+                        f32::from(pos.x),
+                        f32::from(pos.y),
+                    );
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some((id, started, start)) = tracked.filter(|t| t.0 == event.id) else {
+                    eprintln!(
+                        "touch {:?} {:?} at ({:.0}, {:.0}) not tracked ({before})",
+                        event.id,
+                        event.phase,
+                        f32::from(pos.x),
+                        f32::from(pos.y),
+                    );
+                    return;
+                };
+                let outcome = match (event.phase, before) {
+                    (TouchPhase::Cancelled, _) => "cancelled",
+                    (_, "pending") => "tap",
+                    (_, "panning") => "scroll",
+                    (_, "caught") => "stopped fling",
+                    (_, "long_press") => "long press",
+                    (_, "touch_drag") => "drag",
+                    _ => before,
+                };
+                eprintln!(
+                    "touch {:?} {outcome}: ({:.0}, {:.0}) to ({:.0}, {:.0}), moved {:.1} px (slop {:.1}), {} ms",
+                    id,
+                    f32::from(start.x),
+                    f32::from(start.y),
+                    f32::from(pos.x),
+                    f32::from(pos.y),
+                    (pos - start).magnitude(),
+                    f32::from(self.tuning.touch_slop),
+                    now.duration_since(started).as_millis(),
+                );
+            }
+            TouchPhase::Moved => {}
+        }
+    }
+
+    fn handle_event_inner(
+        &mut self,
+        event: &TouchEvent,
+        now: Instant,
+    ) -> SmallVec<[RecognizedTouchGesture; 2]> {
         // When the contact was sampled, for velocity estimation: the
         // platform's timestamp, clamped so a skewed clock cannot put a sample
         // in the future. The rest of the state machine (long-press deadlines,
@@ -566,6 +668,7 @@ impl TouchGestureRecognizer {
                     velocity_tracker.push(sampled_at, event.position);
                     let touch = ActiveTouch {
                         id: event.id,
+                        started: now,
                         start_position: event.position,
                         last_position: event.position,
                         emitted_position: event.position,
@@ -646,7 +749,7 @@ impl TouchGestureRecognizer {
                         // is an ordinary pan, so let the pan arm emit it.
                         let axis = dominant_axis(accumulated);
                         self.state = TouchGestureState::Panning { touch, axis };
-                        return self.handle_event_at(event, now);
+                        return self.handle_event_inner(event, now);
                     }
                 }
                 TouchGestureState::Panning { mut touch, axis } if touch.id == event.id => {
